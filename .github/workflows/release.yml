@@ -1,4 +1,5 @@
-# Builds the Windows installer from the source zip of a draft release, tests it, and publishes that release.
+# Builds the Windows installer from the source zip of a draft release, tests it on Linux and on Windows, and
+# publishes that release.
 # Started once the draft "v<version>" with super-looper-source-<version>.zip is there.
 name: Release
 run-name: Release ${{ inputs.version }}
@@ -11,14 +12,16 @@ on:
 permissions:
   contents: write
 concurrency: release
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+  V: ${{ inputs.version }}
 jobs:
-  release:
+  build:
     runs-on: ubuntu-latest
     timeout-minutes: 40
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-      V: ${{ inputs.version }}
+    outputs:
+      previous: ${{ steps.previous.outputs.tag }}
     steps:
       - name: Fetch the source of this version
         run: |
@@ -56,9 +59,62 @@ jobs:
           node node_modules/electron/install.js
           npm install --no-save --no-audit --no-fund playwright@1.63.0
           xvfb-run -a node scripts/smoke.js dist/win-unpacked/resources
-      - name: Publish
+      - name: Put the files into the draft
         working-directory: super-looper
         run: |
           gh release upload "v$V" "dist/Super-Looper-Setup-$V.exe" "dist/Super-Looper-Setup-$V.exe.blockmap" dist/latest.yml LICENSE.txt --clobber
           [ "$(gh release view "v$V" --json assets --jq '.assets | length')" = 5 ]
-          gh release edit "v$V" --title "Super Looper $V" --notes-file build/release-notes.md --draft=false --latest
+          gh release edit "v$V" --title "Super Looper $V" --notes-file build/release-notes.md
+      - id: previous
+        run: echo "tag=$(gh release list --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName')" >> "$GITHUB_OUTPUT"
+
+  # Nothing is public before the installer has worked on a real Windows.
+  windows:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Fetch the new version and the one before it
+        env:
+          OLD: ${{ needs.build.outputs.previous }}
+        run: |
+          gh release download "v$V" --pattern "Super-Looper-Setup-$V.exe" --output new.exe
+          gh release download "$OLD" --pattern "Super-Looper-Setup-${OLD#v}.exe" --output old.exe
+          gh api "repos/$GH_REPO/contents/.github/windows-check.js?ref=$GITHUB_SHA" -H "Accept: application/vnd.github.raw" > windows-check.js
+          npm install --no-save --no-audit --no-fund playwright@1.63.0
+      - name: Install it over the old one and try the window
+        run: node windows-check.js install old.exe new.exe "$V"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: window
+          path: window.png
+          if-no-files-found: ignore
+
+  publish:
+    needs: windows
+    runs-on: ubuntu-latest
+    steps:
+      - run: gh release edit "v$V" --draft=false --latest
+
+  # Afterwards: does the version before it update itself to this one, from the public page?
+  update:
+    needs: [build, publish]
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - env:
+          OLD: ${{ needs.build.outputs.previous }}
+        run: |
+          gh release download "$OLD" --pattern "Super-Looper-Setup-${OLD#v}.exe" --output old.exe
+          gh api "repos/$GH_REPO/contents/.github/windows-check.js?ref=$GITHUB_SHA" -H "Accept: application/vnd.github.raw" > windows-check.js
+          npm install --no-save --no-audit --no-fund playwright@1.63.0
+          node windows-check.js update old.exe "$V"
