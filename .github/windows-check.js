@@ -33,10 +33,25 @@ async function open() {
 const win = (app, what) => app.evaluate(({ BrowserWindow }, w) => BrowserWindow.getAllWindows()[0][w](), what);
 async function until(test, ms) { const end = Date.now() + ms; while (Date.now() < end) { if (await test()) return true; await wait(500); } return false; }
 
+// The shortcuts have to take their icon from the app's own .ico file, not from the program file that updates replace.
+const PINS = path.join(process.env.APPDATA || '', 'Microsoft/Internet Explorer/Quick Launch/User Pinned/TaskBar');
+const START = path.join(process.env.APPDATA || '', 'Microsoft/Windows/Start Menu/Programs/Super Looper.lnk');
+function pin() { fs.mkdirSync(PINS, { recursive: true }); fs.copyFileSync(START, path.join(PINS, 'Super Looper.lnk')); }
+async function checkIcons(app) {
+  for (const file of [START, path.join(PINS, 'Super Looper.lnk')]) {
+    const link = await app.evaluate(({ shell }, f) => shell.readShortcutLink(f), file);
+    ok(/icon-[0-9a-f]{8}\.ico$/.test(link.icon) && fs.existsSync(link.icon) && link.iconIndex === 0, `own icon file: ${file}`, link);
+    ok(path.normalize(link.target).toLowerCase() === path.normalize(APP).toLowerCase() && link.appUserModelId === 'local.superlooper.app', 'its target and id are as before', link);
+    const seen = spawnSync('powershell', ['-NoProfile', '-Command', `Add-Type -AssemblyName System.Drawing; $b=(New-Object System.Drawing.Icon('${link.icon}',32,32)).ToBitmap(); $n=0; for($x=0;$x -lt $b.Width;$x++){for($y=0;$y -lt $b.Height;$y++){if($b.GetPixel($x,$y).A -gt 0){$n++}}}; $n`]).stdout.toString().trim();
+    ok(Number(seen) > 200, 'the icon file holds a picture', seen);
+  }
+}
+
 async function checkWindow(version) {
   const { app, page, wrong } = await open();
   ok(await page.evaluate(() => window.desktop.version) === version, `it is ${version}`);
   await page.screenshot({ path: 'window.png' });
+  if (fs.existsSync(path.join(PINS, 'Super Looper.lnk'))) await checkIcons(app);
   if (await page.evaluate(() => !!window.desktop.ownFrame)) {
     const [outer, inner] = [await win(app, 'getBounds'), await win(app, 'getContentBounds')];
     ok(outer.height - inner.height < 20, 'no bar from Windows on top', { outer, inner });
@@ -78,7 +93,7 @@ async function checkUpdate(version) {
 }
 
 (async () => {
-  if (mode === 'install') { install(rest[0]); install(rest[1], '--updated'); await checkWindow(rest[2]); }
+  if (mode === 'install') { install(rest[0]); pin(); install(rest[1], '--updated'); await checkWindow(rest[2]); }
   else if (mode === 'update') { install(rest[0]); await checkUpdate(rest[1]); }
   else await checkWindow(rest[0]); // `window <version>`: only opens it
   console.log(bad ? `${bad} failed` : 'all good');
