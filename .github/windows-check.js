@@ -26,7 +26,12 @@ async function open() {
   const wrong = [];
   page.on('pageerror', (e) => wrong.push(e.message));
   await page.waitForLoadState('load');
-  await page.waitForFunction(() => document.querySelectorAll('button').length > 5, null, { timeout: 60000 });
+  try { await page.waitForFunction(() => document.querySelectorAll('button').length > 5, null, { timeout: 60000, polling: 500 }); }
+  catch (err) { // say what is there instead, so that a start that fails can be understood
+    const look = page.evaluate(() => ({ at: document.readyState, seen: document.visibilityState, buttons: document.querySelectorAll('button').length, version: window.desktop && window.desktop.version, scripts: [typeof S, typeof sync], text: document.body.innerText.slice(0, 300) }));
+    console.log('NOT STARTED', JSON.stringify(await Promise.race([look, wait(5000).then(() => 'the page does not answer')]).catch(String)), 'page errors:', JSON.stringify(wrong));
+    throw err;
+  }
   await wait(2000);
   return { app, page, wrong };
 }
@@ -121,8 +126,26 @@ async function checkUpdate(version) {
   ok(await until(running, 60000), 'the app opens again');
 }
 
+// The app has to show its screen every time it is opened.
+async function checkStarts(n) {
+  const took = [];
+  for (let i = 0; i < n; i++) {
+    const t = Date.now(); let said = '';
+    const app = await _electron.launch({ executablePath: APP, args: JSON.parse(process.env.APP_ARGS || '[]'), timeout: 90000 });
+    for (const out of [app.process().stdout, app.process().stderr]) if (out) out.on('data', (d) => { said += d; });
+    const page = await app.firstWindow(); const wrong = []; page.on('pageerror', (e) => wrong.push(e.message));
+    const there = await until(() => page.evaluate(() => document.querySelectorAll('button').length > 5).catch(() => false), 20000);
+    took.push(there ? Date.now() - t : 'EMPTY');
+    const again = said.split('\n').filter((l) => /did not start/.test(l));
+    if (!there || again.length) console.log('start', i + 1, there ? 'came after loading again' : 'EMPTY', JSON.stringify({ url: page.url().replace(/:\d+/, ''), again, wrong }));
+    await app.close().catch(() => {});
+  }
+  ok(!took.includes('EMPTY'), `opened ${n} times, with its screen every time (ms: ${took.join(' ')})`, took);
+}
+
 (async () => {
-  if (mode === 'install') { install(rest[0]); pin(); await openOnce(); install(rest[1], '--updated'); await checkWindow(rest[2]); }
+  if (mode === 'install') { install(rest[0]); pin(); await openOnce(); install(rest[1], '--updated'); await checkWindow(rest[2]); await checkStarts(12); }
+  else if (mode === 'starts') { install(rest[0]); await checkStarts(+rest[1]); }
   else if (mode === 'update') { install(rest[0]); await checkUpdate(rest[1]); }
   else await checkWindow(rest[0]); // `window <version>`: only opens it
   console.log(bad ? `${bad} failed` : 'all good');
