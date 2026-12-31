@@ -37,6 +37,9 @@ async function until(test, ms) { const end = Date.now() + ms; while (Date.now() 
 const PINS = path.join(process.env.APPDATA || '', 'Microsoft/Internet Explorer/Quick Launch/User Pinned/TaskBar');
 const START = path.join(process.env.APPDATA || '', 'Microsoft/Windows/Start Menu/Programs/Super Looper.lnk');
 function pin() { fs.mkdirSync(PINS, { recursive: true }); fs.copyFileSync(START, path.join(PINS, 'Super Looper.lnk')); }
+// The old version is opened once, so the shortcuts carry its icon when the new one comes.
+let iconBefore = '';
+async function openOnce() { const { app } = await open(); iconBefore = path.basename(await app.evaluate(({ shell }, f) => shell.readShortcutLink(f).icon, START)); await app.close(); await wait(2000); }
 async function checkIcons(app) {
   for (const file of [START, path.join(PINS, 'Super Looper.lnk')]) {
     const link = await app.evaluate(({ shell }, f) => shell.readShortcutLink(f), file);
@@ -44,6 +47,9 @@ async function checkIcons(app) {
     ok(path.normalize(link.target).toLowerCase() === path.normalize(APP).toLowerCase() && link.appUserModelId === 'local.superlooper.app', 'its target and id are as before', link);
     const seen = spawnSync('powershell', ['-NoProfile', '-Command', `Add-Type -AssemblyName System.Drawing; $b=(New-Object System.Drawing.Icon('${link.icon}',32,32)).ToBitmap(); $n=0; for($x=0;$x -lt $b.Width;$x++){for($y=0;$y -lt $b.Height;$y++){if($b.GetPixel($x,$y).A -gt 0){$n++}}}; $n`]).stdout.toString().trim();
     ok(Number(seen) > 200, 'the icon file holds a picture', seen);
+    const own = await app.evaluate(({ app: a }) => { const get = process.getBuiltinModule; return get('crypto').createHash('sha256').update(get('fs').readFileSync(get('path').join(a.getAppPath(), 'build/icon.ico'))).digest('hex').slice(0, 8); });
+    ok(link.icon.includes(`icon-${own}.ico`), 'and it is the picture of this version', { icon: link.icon, own });
+    console.log('     icon before:', iconBefore || 'the program file', ' now:', path.basename(link.icon));
   }
 }
 
@@ -116,7 +122,7 @@ async function checkUpdate(version) {
 }
 
 (async () => {
-  if (mode === 'install') { install(rest[0]); pin(); install(rest[1], '--updated'); await checkWindow(rest[2]); }
+  if (mode === 'install') { install(rest[0]); pin(); await openOnce(); install(rest[1], '--updated'); await checkWindow(rest[2]); }
   else if (mode === 'update') { install(rest[0]); await checkUpdate(rest[1]); }
   else await checkWindow(rest[0]); // `window <version>`: only opens it
   console.log(bad ? `${bad} failed` : 'all good');
