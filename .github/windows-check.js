@@ -47,6 +47,28 @@ async function checkIcons(app) {
   }
 }
 
+// With the real mouse: a double click at the top makes the window full size and back, and dragging there moves it.
+const MOUSE = `Add-Type -Namespace W -Name M -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y); [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, System.UIntPtr e);'; [void][W.M]::SetProcessDPIAware(); function go($x,$y){[void][W.M]::SetCursorPos($x,$y); Start-Sleep -Milliseconds 60}; function down(){[W.M]::mouse_event(2,0,0,0,[UIntPtr]::Zero); Start-Sleep -Milliseconds 40}; function up(){[W.M]::mouse_event(4,0,0,0,[UIntPtr]::Zero); Start-Sleep -Milliseconds 40};`;
+const mouse = (what) => { const r = spawnSync('powershell', ['-NoProfile', '-Command', `${MOUSE} ${what}`]); const e = r.stderr.toString().trim(); if (e) console.log(e.slice(0, 400)); };
+async function checkMouse(app, page) {
+  await app.evaluate(({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows()[0]; w.setBounds({ x: 10, y: 10, width: 980, height: 660 }); w.show(); w.focus(); }); await wait(1000);
+  const point = async (where) => {
+    const c = await win(app, 'getContentBounds');
+    const y = where === 'strip' ? 12 : await page.evaluate(() => { const r = [...document.querySelectorAll('.cat-head, #playerView > header')].map((e) => e.getBoundingClientRect()); const h = document.querySelector('#catScroll.open') ? document.querySelector('.cat-head').getBoundingClientRect() : r[0]; return Math.round(h.top + h.height / 2); });
+    return [Math.round(c.x + c.width * 0.45), c.y + y];
+  };
+  for (const where of ['strip', 'header']) {
+    let [x, y] = await point(where); mouse(`go ${x} ${y}; down; up; down; up`);
+    ok(await until(() => win(app, 'isMaximized'), 6000), `a double click on the ${where} makes the window full size`, { x, y });
+    await wait(800); [x, y] = await point(where); mouse(`go ${x} ${y}; down; up; down; up`);
+    ok(await until(async () => !(await win(app, 'isMaximized')), 6000), 'and another one brings it back', { x, y });
+    await wait(800);
+  }
+  const a = await win(app, 'getBounds'); const [x, y] = await point('strip');
+  mouse(`go ${x} ${y}; down; ${[10, 20, 30, 40].map((d) => `go ${x + d} ${y + d}`).join('; ')}; up`); await wait(800);
+  const b = await win(app, 'getBounds'); ok(b.x - a.x >= 20 && b.y - a.y >= 20, 'dragging the strip moves the window', { a, b });
+}
+
 async function checkWindow(version) {
   const { app, page, wrong } = await open();
   ok(await page.evaluate(() => window.desktop.version) === version, `it is ${version}`);
@@ -62,6 +84,7 @@ async function checkWindow(version) {
     }
     await press('max'); ok(await until(() => win(app, 'isMaximized'), 8000), 'Maximize works');
     await press('max'); ok(await until(async () => !(await win(app, 'isMaximized')), 8000), 'Restore works');
+    await checkMouse(app, page);
     await press('min'); ok(await until(() => win(app, 'isMinimized'), 8000), 'Minimize works');
     await win(app, 'restore'); await wait(1000);
     const closed = new Promise((r) => app.on('close', () => r(true)));
