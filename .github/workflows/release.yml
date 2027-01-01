@@ -1,6 +1,7 @@
 # One release for every device. Builds the Windows installer from the source zip of a draft release, tests it on Linux
-# and on Windows, checks the signed tablet installer, makes the file each device looks for, and publishes the release.
-# Started once the draft "v<version>" is there with super-looper-source-<version>.zip and Super-Looper-Tablet-<version>.apk.
+# and on Windows, checks the signed tablet and phone installers, makes the file each device looks for, and publishes the release.
+# Started once the draft "v<version>" is there with super-looper-source-<version>.zip and the signed
+# Super-Looper-Tablet-<version>.apk and Super-Looper-Phone-<version>.apk.
 name: Release
 run-name: Release ${{ inputs.version }}
 on:
@@ -10,7 +11,7 @@ on:
         description: Version, for example 0.44.1
         required: true
       without:
-        description: Devices left out of this version on purpose (tablet), only for an urgent fix
+        description: Devices left out of this version on purpose (tablet, phone or both with a space between)
         default: ''
 permissions:
   contents: write
@@ -30,7 +31,7 @@ jobs:
       - name: Fetch the source of this version
         run: |
           [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Not a version: $V"; exit 1; }
-          [[ "$WITHOUT" =~ ^(tablet)?$ ]] || { echo "Not a device that can be left out: $WITHOUT"; exit 1; }
+          [[ "$WITHOUT" =~ ^(tablet|phone|tablet\ phone)?$ ]] || { echo "Not a device that can be left out: $WITHOUT"; exit 1; }
           [ "$(gh release view "v$V" --json isDraft --jq .isDraft)" = true ] || { echo "v$V is not a draft"; exit 1; }
           newest=$(gh release list --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName // "v0.0.0"')
           [ "$(printf '%s\n' "${newest#v}" "$V" | sort -V | tail -1)" = "$V" ] && [ "${newest#v}" != "$V" ] || { echo "$V is not newer than $newest"; exit 1; }
@@ -118,7 +119,8 @@ jobs:
     steps:
       - run: |
           want="LICENSE.txt Super-Looper-Setup-$V.exe Super-Looper-Setup-$V.exe.blockmap latest.yml super-looper-source-$V.zip"
-          [ "$WITHOUT" = tablet ] || want="$want Super-Looper-Tablet-$V.apk Super-Looper-Tablet-$V.zip latest-tablet.json"
+          [[ " $WITHOUT " == *" tablet "* ]] || want="$want Super-Looper-Tablet-$V.apk Super-Looper-Tablet-$V.zip latest-tablet.json"
+          [[ " $WITHOUT " == *" phone "* ]] || want="$want Super-Looper-Phone-$V.apk Super-Looper-Phone-$V.zip latest-phone.json"
           diff <(tr ' ' '\n' <<< "$want" | sort) <(gh release view "v$V" --json assets --jq '.assets[].name' | sort)
           gh release edit "v$V" --draft=false --latest
 
@@ -152,4 +154,4 @@ jobs:
           gh api "repos/$GH_REPO/contents/.github/device-files.js?ref=$GITHUB_SHA" -H "Accept: application/vnd.github.raw" > device-files.js
           gh release download "$OLD" --pattern "super-looper-source-${OLD#v}.zip" --output old.zip
           env -u GH_TOKEN node device-files.js check "$V" "$GH_REPO" "$WITHOUT"
-          [ "$WITHOUT" = tablet ] || env -u GH_TOKEN node device-files.js update "$V" old.zip
+          env -u GH_TOKEN node device-files.js update "$V" old.zip "$WITHOUT"

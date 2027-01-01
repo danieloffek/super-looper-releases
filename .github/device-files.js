@@ -3,7 +3,7 @@
 //   node device-files.js make <version> <folder with the source zip and the installers> <result folder> [devices left out]
 // Afterwards, once the release is public:
 //   node device-files.js check <version> <owner/repo> [devices left out]
-//   node device-files.js update <version> <source zip of the version before>   does that version find and load this one?
+//   node device-files.js update <version> <source zip of the version before> [devices left out]   does that version find and load this one?
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -11,8 +11,10 @@ const crypto = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 
 // The fingerprint of the one key that may sign: an installer with another key can't be installed over the older one.
+const KEY = '3e8a0b85c1af3d51d9ea0873b3554b6030be69e701fcd1b43c48320a4c79c8d4';
 const DEVICES = {
-  tablet: { name: 'Super-Looper-Tablet', id: 'local.superlooper.tablet', key: '3e8a0b85c1af3d51d9ea0873b3554b6030be69e701fcd1b43c48320a4c79c8d4' },
+  tablet: { name: 'Super-Looper-Tablet', id: 'local.superlooper.tablet', key: KEY },
+  phone: { name: 'Super-Looper-Phone', id: 'local.superlooper.phone', key: KEY },
 };
 const LEFT_OUT = ['android', 'test', 'scripts']; // what a device doesn't need to run the app
 const [what, version, a, b, c] = process.argv.slice(2);
@@ -91,6 +93,7 @@ async function update() {
   sh('unzip', ['-q', path.resolve(a), '-d', tmp]);
   const top = path.join(tmp, 'super-looper');
   for (const device of Object.keys(DEVICES)) {
+    if (without.includes(device)) continue;
     const file = path.join(top, device, 'updater.js');
     if (!fs.existsSync(file)) { console.log(`${device}: the version before had no ${device} part`); continue; }
     fs.mkdirSync(path.join(top, 'node_modules'), { recursive: true });
