@@ -1,6 +1,6 @@
-# Builds the Windows installer from the source zip of a draft release, tests it on Linux and on Windows, and
-# publishes that release.
-# Started once the draft "v<version>" with super-looper-source-<version>.zip is there.
+# One release for every device. Builds the Windows installer from the source zip of a draft release, tests it on Linux
+# and on Windows, checks the signed tablet installer, makes the file each device looks for, and publishes the release.
+# Started once the draft "v<version>" is there with super-looper-source-<version>.zip and Super-Looper-Tablet-<version>.apk.
 name: Release
 run-name: Release ${{ inputs.version }}
 on:
@@ -9,6 +9,9 @@ on:
       version:
         description: Version, for example 0.44.1
         required: true
+      without:
+        description: Devices left out of this version on purpose (tablet), only for an urgent fix
+        default: ''
 permissions:
   contents: write
 concurrency: release
@@ -16,6 +19,7 @@ env:
   GH_TOKEN: ${{ github.token }}
   GH_REPO: ${{ github.repository }}
   V: ${{ inputs.version }}
+  WITHOUT: ${{ inputs.without }}
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -26,6 +30,7 @@ jobs:
       - name: Fetch the source of this version
         run: |
           [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Not a version: $V"; exit 1; }
+          [[ "$WITHOUT" =~ ^(tablet)?$ ]] || { echo "Not a device that can be left out: $WITHOUT"; exit 1; }
           [ "$(gh release view "v$V" --json isDraft --jq .isDraft)" = true ] || { echo "v$V is not a draft"; exit 1; }
           newest=$(gh release list --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName // "v0.0.0"')
           [ "$(printf '%s\n' "${newest#v}" "$V" | sort -V | tail -1)" = "$V" ] && [ "${newest#v}" != "$V" ] || { echo "$V is not newer than $newest"; exit 1; }
@@ -63,10 +68,21 @@ jobs:
         working-directory: super-looper
         run: |
           gh release upload "v$V" "dist/Super-Looper-Setup-$V.exe" "dist/Super-Looper-Setup-$V.exe.blockmap" dist/latest.yml LICENSE.txt --clobber
-          [ "$(gh release view "v$V" --json assets --jq '.assets | length')" = 5 ]
           gh release edit "v$V" --title "Super Looper $V" --notes-file build/release-notes.md
       - id: previous
         run: echo "tag=$(gh release list --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName')" >> "$GITHUB_OUTPUT"
+
+  # What the Android devices look for. Their installer comes signed; the key is not here.
+  devices:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - run: |
+          gh release download "v$V" --dir in --pattern "super-looper-source-$V.zip" --pattern "Super-Looper-*-$V.apk"
+          gh api "repos/$GH_REPO/contents/.github/device-files.js?ref=$GITHUB_SHA" -H "Accept: application/vnd.github.raw" > device-files.js
+          node device-files.js make "$V" in out "$WITHOUT"
+          if ls out/* >/dev/null 2>&1; then gh release upload "v$V" out/* --clobber; fi
 
   # Nothing is public before the installer has worked on a real Windows.
   windows:
@@ -95,11 +111,16 @@ jobs:
           path: window.png
           if-no-files-found: ignore
 
+  # Only with every device's files, and nothing else.
   publish:
-    needs: windows
+    needs: [windows, devices]
     runs-on: ubuntu-latest
     steps:
-      - run: gh release edit "v$V" --draft=false --latest
+      - run: |
+          want="LICENSE.txt Super-Looper-Setup-$V.exe Super-Looper-Setup-$V.exe.blockmap latest.yml super-looper-source-$V.zip"
+          [ "$WITHOUT" = tablet ] || want="$want Super-Looper-Tablet-$V.apk Super-Looper-Tablet-$V.zip latest-tablet.json"
+          diff <(tr ' ' '\n' <<< "$want" | sort) <(gh release view "v$V" --json assets --jq '.assets[].name' | sort)
+          gh release edit "v$V" --draft=false --latest
 
   # Afterwards: does the version before it update itself to this one, from the public page?
   update:
@@ -118,3 +139,17 @@ jobs:
           gh api "repos/$GH_REPO/contents/.github/windows-check.js?ref=$GITHUB_SHA" -H "Accept: application/vnd.github.raw" > windows-check.js
           npm install --no-save --no-audit --no-fund playwright@1.63.0
           node windows-check.js update old.exe "$V"
+
+  # The same for the Android devices: every file downloads and is right, and the version before finds this one.
+  devices-update:
+    needs: [build, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - env:
+          OLD: ${{ needs.build.outputs.previous }}
+        run: |
+          gh api "repos/$GH_REPO/contents/.github/device-files.js?ref=$GITHUB_SHA" -H "Accept: application/vnd.github.raw" > device-files.js
+          gh release download "$OLD" --pattern "super-looper-source-${OLD#v}.zip" --output old.zip
+          env -u GH_TOKEN node device-files.js check "$V" "$GH_REPO" "$WITHOUT"
+          [ "$WITHOUT" = tablet ] || env -u GH_TOKEN node device-files.js update "$V" old.zip
