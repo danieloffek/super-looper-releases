@@ -70,6 +70,15 @@ jobs:
         run: |
           gh release upload "v$V" "dist/Super-Looper-Setup-$V.exe" "dist/Super-Looper-Setup-$V.exe.blockmap" dist/latest.yml LICENSE.txt --clobber
           gh release edit "v$V" --title "Super Looper $V" --notes-file build/release-notes.md
+      # What every version changed, in one file: an app that skips versions shows all of them together.
+      - name: Collect the changes of all versions
+        working-directory: super-looper
+        run: |
+          gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[] | select(.draft | not) | {version: (.tag_name | ltrimstr("v")), notes: (.body // "")}' > older.jsonl
+          jq -n --arg v "$V" --rawfile notes build/release-notes.md '[{version: $v, notes: $notes}] + [inputs | select(.version != $v and (.version | test("^[0-9]+[.][0-9]+[.][0-9]+$")))]' older.jsonl > changes.json
+          jq -e --arg v "$V" 'length > 1 and .[0].version == $v and (.[0].notes | length > 0)' changes.json
+          echo "changes.json tells of $(jq length changes.json) versions"
+          gh release upload "v$V" changes.json --clobber
       - id: previous
         run: echo "tag=$(gh release list --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName')" >> "$GITHUB_OUTPUT"
 
@@ -118,7 +127,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - run: |
-          want="LICENSE.txt Super-Looper-Setup-$V.exe Super-Looper-Setup-$V.exe.blockmap latest.yml super-looper-source-$V.zip"
+          want="LICENSE.txt changes.json Super-Looper-Setup-$V.exe Super-Looper-Setup-$V.exe.blockmap latest.yml super-looper-source-$V.zip"
           [[ " $WITHOUT " == *" tablet "* ]] || want="$want Super-Looper-Tablet-$V.apk Super-Looper-Tablet-$V.zip latest-tablet.json"
           [[ " $WITHOUT " == *" phone "* ]] || want="$want Super-Looper-Phone-$V.apk Super-Looper-Phone-$V.zip latest-phone.json"
           diff <(tr ' ' '\n' <<< "$want" | sort) <(gh release view "v$V" --json assets --jq '.assets[].name' | sort)
